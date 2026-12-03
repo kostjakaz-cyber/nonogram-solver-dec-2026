@@ -220,13 +220,83 @@ function repair(puzzle, estimate) {
   return null;
 }
 
+// Compute the nearest valid line. All arrangements have the same number
+// of black cells, so minimizing squared distance maximizes their weight sum.
+function makeProjector({cells, clues, slack}) {
+  const prefix = new Float64Array(cells.length + 1);
+  const score = new Float64Array(slack + 1);
+  const offsets = clues.map(() => new Uint8Array(slack + 1));
+  return (weights, result) => {
+    for (let i = 0; i < cells.length; i++) {
+      prefix[i + 1] = prefix[i] + weights[cells[i]];
+      result[cells[i]] = 0;
+    }
+    score.fill(0);
+    let first = 0;
+    for (let run = 0; run < clues.length; run++) {
+      const length = clues[run];
+      let highest = -Infinity, best = 0;
+      for (let extra = 0; extra <= slack; extra++) {
+        const left = first + extra;
+        const gain = score[extra] + prefix[left + length] - prefix[left];
+        if (gain > highest) {
+          highest = gain;
+          best = extra;
+        }
+        score[extra] = highest;
+        offsets[run][extra] = best;
+      }
+      first += length + 1;
+    }
+    let extra = slack;
+    for (let run = clues.length - 1; run >= 0; run--) {
+      const length = clues[run];
+      first -= length + 1;
+      extra = offsets[run][extra];
+      for (let j = 0; j < length; j++) result[cells[first + extra + j]] = 1;
+    }
+  };
+}
+
+// Keep two real-valued copies of the board. A row projection always honors
+// every row clue, and a column projection honors every column clue. Agreement
+// is therefore a complete solution, even when the planted board isn't unique.
+function reconcile(puzzle, estimate, steps, warm, beta) {
+  const {grid} = estimate, size = grid.length;
+  const rowWeights = new Float64Array(size), columnWeights = new Float64Array(size);
+  const rows = new Uint8Array(size), columns = new Uint8Array(size);
+  const rowProjections = puzzle.rows.map(makeProjector);
+  const columnProjections = puzzle.columns.map(makeProjector);
+  let state = 1;
+  for (let i = 0; i < size; i++) {
+    state = Math.imul(1664525, state) + 1013904223 >>> 0;
+    const variation = state / 4294967296;
+    rowWeights[i] = columnWeights[i] = variation * (1 - 0.9 * warm) + warm * (grid[i] - WHITE);
+  }
+  for (let step = 0; step < steps; step++) {
+    for (const project of rowProjections) project(rowWeights, rows);
+    for (const project of columnProjections) project(columnWeights, columns);
+    let mismatch = 0;
+    for (let i = 0; i < size; i++) {
+      const center = rows[i] + columns[i] - (rowWeights[i] + columnWeights[i]) / 2;
+      rowWeights[i] += beta * (center - rows[i]);
+      columnWeights[i] += beta * (center - columns[i]);
+      if (rows[i] !== columns[i]) mismatch++;
+    }
+    if (!mismatch) return rows.map(cell => cell + WHITE);
+  }
+  return null;
+}
+
 function solve(puzzle) {
   let best;
-  for (const [rate, damping] of [[0.003, 0.8], [0, 0.85], [0.001, 0.55]]) {
+  for (const [rate, damping, warm, beta, steps] of [[0.003, 0.8, 1, 0.63, 850], [0, 0.85, 0, 0.8, 1950], [0.001, 0.55, 1, 0.82, 1600]]) {
     const estimate = approximate(puzzle, rate, damping);
     if (estimate.broken.length === 0) return estimate.grid;
     const corrected = repair(puzzle, estimate);
     if (corrected) return corrected;
+    const consensus = reconcile(puzzle, estimate, steps, warm, beta);
+    if (consensus) return consensus;
     if (!best || estimate.broken.length < best.broken.length) best = estimate;
   }
   return best.grid;
